@@ -1,0 +1,5 @@
+{
+  "name": "SmartOrder AI",
+  "description": "Automatiza tus pedidos a proveedores con IA. Gestiona faltantes, compara precios y genera pedidos por WhatsApp en segundos.",
+  "requestFramePermissions": ["microphone"]
+}
