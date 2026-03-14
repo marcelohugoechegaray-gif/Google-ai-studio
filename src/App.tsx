@@ -35,7 +35,8 @@ export default function App() {
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [supplierItems, setSupplierItems] = useState<(SupplierItem & { supplier_name: string })[]>([]);
   const [recommendations, setRecommendations] = useState<Recommendation[]>([]);
-  
+  const [optimizationError, setOptimizationError] = useState<string | null>(null);
+
   // Modals
   const [isDraftModalOpen, setIsDraftModalOpen] = useState(false);
   const [draftItems, setDraftItems] = useState<DraftItem[]>([]);
@@ -91,7 +92,11 @@ export default function App() {
 
   const handleAddShortage = async (name: string, quantity: number) => {
     const { error } = await supabase.from('shortages').insert([{ name, quantity }]);
-    if (!error) fetchShortages();
+    if (error) {
+      alert(`Error al guardar: ${error.message}`);
+    } else {
+      fetchShortages();
+    }
   };
 
   const handleDeleteShortage = async (id: string) => {
@@ -100,14 +105,29 @@ export default function App() {
   };
 
   const handleOptimize = async () => {
-    if (shortages.length === 0 || supplierItems.length === 0) return;
+    setOptimizationError(null);
+    if (shortages.length === 0) {
+      setOptimizationError("No hay faltantes cargados.");
+      setCurrentView('optimization');
+      return;
+    }
+    if (supplierItems.length === 0) {
+      setOptimizationError("No hay catálogos de proveedores cargados. Agregá items en la sección Proveedores.");
+      setCurrentView('optimization');
+      return;
+    }
     setIsProcessing(true);
     try {
       const recs = await geminiService.analyzeAndMatch(shortages, supplierItems);
       setRecommendations(recs);
+      if (recs.length === 0) {
+        setOptimizationError("La IA no encontró coincidencias entre los faltantes y los catálogos. Revisá la consola para más detalles.");
+      }
       setCurrentView('optimization');
-    } catch (error) {
+    } catch (error: any) {
       console.error(error);
+      setOptimizationError(error?.message || "Error al conectar con la IA. Revisá tu API key de Gemini.");
+      setCurrentView('optimization');
     } finally {
       setIsProcessing(false);
     }
@@ -214,8 +234,9 @@ export default function App() {
                   />
                 )}
                 {currentView === 'prices' && (
-                  <PricesView 
+                  <PricesView
                     suppliers={suppliers}
+                    onSupplierCreated={fetchSuppliers}
                     onProcessText={async (text, supplierId) => {
                       setIsProcessing(true);
                       const supplier = suppliers.find(s => s.id === supplierId);
@@ -253,8 +274,9 @@ export default function App() {
                   />
                 )}
                 {currentView === 'optimization' && (
-                  <OptimizationView 
+                  <OptimizationView
                     recommendations={recommendations}
+                    error={optimizationError}
                     onToggle={(id) => {
                       setRecommendations(prev => prev.map(r => r.shortageId === id ? { ...r, selected: !r.selected } : r));
                     }}
@@ -280,15 +302,17 @@ export default function App() {
             <Button variant="secondary" onClick={() => setIsDraftModalOpen(false)}>Descartar</Button>
             <Button onClick={async () => {
               if (draftSource === 'shortages') {
-                await supabase.from('shortages').insert(draftItems.map(item => ({ name: item.name, quantity: item.quantity || 1 })));
+                const { error } = await supabase.from('shortages').insert(draftItems.map(item => ({ name: item.name, quantity: item.quantity || 1 })));
+                if (error) { alert(`Error al guardar: ${error.message}`); return; }
                 fetchShortages();
               } else if (draftSource === 'prices' && selectedSupplierId) {
-                await supabase.from('supplier_items').insert(draftItems.map(item => ({ 
-                  supplier_id: selectedSupplierId, 
-                  name: item.name, 
+                const { error } = await supabase.from('supplier_items').insert(draftItems.map(item => ({
+                  supplier_id: selectedSupplierId,
+                  name: item.name,
                   price: item.price || 0,
                   unit: item.unit
                 })));
+                if (error) { alert(`Error al guardar: ${error.message}`); return; }
                 fetchSupplierItems();
               }
               setIsDraftModalOpen(false);
@@ -540,9 +564,10 @@ function ShortagesView({ shortages, onAdd, onDelete, onProcessText, onProcessAud
   );
 }
 
-function PricesView({ suppliers, onProcessText, onProcessMedia }: any) {
+function PricesView({ suppliers, onProcessText, onProcessMedia, onSupplierCreated }: any) {
   const [selectedSupplier, setSelectedSupplier] = useState('');
-  const [newSupplierName, setNewSupplierName] = useState('');
+  const [showSupplierModal, setShowSupplierModal] = useState(false);
+  const [newSupplier, setNewSupplier] = useState({ name: '', phone: '', website: '', instagram: '', contact_person: '' });
   const [isPasteModalOpen, setIsPasteModalOpen] = useState(false);
   const [isImagePasteModalOpen, setIsImagePasteModalOpen] = useState(false);
   const [pasteText, setPasteText] = useState('');
@@ -606,11 +631,13 @@ function PricesView({ suppliers, onProcessText, onProcessMedia }: any) {
   }, [selectedSupplier, onProcessMedia]);
 
   const handleAddSupplier = async () => {
-    if (!newSupplierName) return;
-    const { data, error } = await supabase.from('suppliers').insert([{ name: newSupplierName }]).select();
+    if (!newSupplier.name) return;
+    const { data, error } = await supabase.from('suppliers').insert([newSupplier]).select();
     if (!error && data) {
+      await onSupplierCreated();
       setSelectedSupplier(data[0].id);
-      setNewSupplierName('');
+      setShowSupplierModal(false);
+      setNewSupplier({ name: '', phone: '', website: '', instagram: '', contact_person: '' });
     }
   };
 
@@ -632,10 +659,7 @@ function PricesView({ suppliers, onProcessText, onProcessMedia }: any) {
                 <option key={s.id} value={s.id}>{s.name}</option>
               ))}
             </select>
-            <div className="flex gap-2">
-              <Input placeholder="Nuevo proveedor..." value={newSupplierName} onChange={(e) => setNewSupplierName(e.target.value)} />
-              <Button variant="secondary" onClick={handleAddSupplier}>Crear</Button>
-            </div>
+            <Button variant="secondary" className="w-full" onClick={() => setShowSupplierModal(true)}>+ Nuevo proveedor</Button>
           </div>
         </Card>
 
@@ -654,6 +678,41 @@ function PricesView({ suppliers, onProcessText, onProcessMedia }: any) {
           </div>
         </Card>
       </div>
+
+      <Modal
+        isOpen={showSupplierModal}
+        onClose={() => setShowSupplierModal(false)}
+        title="Nuevo Proveedor"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setShowSupplierModal(false)}>Cancelar</Button>
+            <Button onClick={handleAddSupplier} disabled={!newSupplier.name}>Guardar</Button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <div className="space-y-1">
+            <label className="text-xs font-medium text-text-secondary">Nombre *</label>
+            <Input placeholder="Nombre del proveedor" value={newSupplier.name} onChange={(e) => setNewSupplier(s => ({ ...s, name: e.target.value }))} />
+          </div>
+          <div className="space-y-1">
+            <label className="text-xs font-medium text-text-secondary">Teléfono</label>
+            <Input placeholder="Ej: +54 9 11 1234-5678" value={newSupplier.phone} onChange={(e) => setNewSupplier(s => ({ ...s, phone: e.target.value }))} />
+          </div>
+          <div className="space-y-1">
+            <label className="text-xs font-medium text-text-secondary">Página web</label>
+            <Input placeholder="Ej: www.proveedor.com" value={newSupplier.website} onChange={(e) => setNewSupplier(s => ({ ...s, website: e.target.value }))} />
+          </div>
+          <div className="space-y-1">
+            <label className="text-xs font-medium text-text-secondary">Instagram</label>
+            <Input placeholder="Ej: @proveedor" value={newSupplier.instagram} onChange={(e) => setNewSupplier(s => ({ ...s, instagram: e.target.value }))} />
+          </div>
+          <div className="space-y-1">
+            <label className="text-xs font-medium text-text-secondary">Persona de contacto</label>
+            <Input placeholder="Ej: Juan García" value={newSupplier.contact_person} onChange={(e) => setNewSupplier(s => ({ ...s, contact_person: e.target.value }))} />
+          </div>
+        </div>
+      </Modal>
 
       <Modal
         isOpen={isPasteModalOpen}
@@ -817,7 +876,7 @@ function SuppliersView({ suppliers, items, onDeleteSupplier, onDeleteItem }: any
   );
 }
 
-function OptimizationView({ recommendations, onToggle, onOptimize }: any) {
+function OptimizationView({ recommendations, onToggle, onOptimize, error }: any) {
   const totalBudget = recommendations
     .filter(r => r.selected)
     .reduce((acc, r) => acc + r.totalPrice, 0);
@@ -833,6 +892,13 @@ function OptimizationView({ recommendations, onToggle, onOptimize }: any) {
           Optimizar Ahora
         </Button>
       </div>
+
+      {error && (
+        <div className="bg-red-500/10 border border-red-500/30 rounded-xl p-4 flex items-start gap-3">
+          <span className="text-red-400 text-xl leading-none">⚠</span>
+          <p className="text-red-300 text-sm">{error}</p>
+        </div>
+      )}
 
       {recommendations.length > 0 && (
         <div className="bg-accent rounded-2xl p-8 text-white flex items-center justify-between shadow-lg">

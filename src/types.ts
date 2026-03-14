@@ -8,6 +8,10 @@ export interface Shortage {
 export interface Supplier {
   id: string;
   name: string;
+  phone?: string;
+  website?: string;
+  instagram?: string;
+  contact_person?: string;
   created_at: string;
 }
 

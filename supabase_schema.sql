@@ -12,6 +12,10 @@ CREATE TABLE IF NOT EXISTS shortages (
 CREATE TABLE IF NOT EXISTS suppliers (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name TEXT NOT NULL,
+    phone TEXT,
+    website TEXT,
+    instagram TEXT,
+    contact_person TEXT,
     created_at TIMESTAMPTZ DEFAULT now()
 );
 
